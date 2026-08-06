@@ -321,9 +321,25 @@ const StatsBase = {
 
 // ---- Soccer ---------------------------------------------------------------
 
+/** A home/away pair (scores, corners). */
+const ScorePair = z.object({ home: z.number().int(), away: z.number().int() })
+
 export const SoccerStats = z.object({
   sport: z.literal("soccer"),
   ...StatsBase,
+  // Knockout / settlement-grade numbers. `homeScore`/`awayScore` never
+  // include shootout goals; bets on full-match markets settle on
+  // `regulationScore` (90') when a match goes to extra time.
+  /** Penalty shootout score, once a shootout happened. */
+  penaltyShootout: ScorePair.optional(),
+  /** Score at half time, once the first half is over. */
+  halfTimeScore: ScorePair.optional(),
+  /** Score at the end of normal time (90'), for matches that went to extra time. */
+  regulationScore: ScorePair.optional(),
+  /** Corners in the first half (live while it's played). */
+  firstHalfCorners: ScorePair.optional(),
+  /** Corners in normal time (1H + 2H), for matches that went to extra time. */
+  regulationCorners: ScorePair.optional(),
   // Cards
   homeYellowCards: z.number().int().optional(),
   awayYellowCards: z.number().int().optional(),
