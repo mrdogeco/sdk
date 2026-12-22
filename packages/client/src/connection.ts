@@ -48,6 +48,18 @@ import { TokenManager } from "./token-manager"
 
 const TERMINAL_CLOSE_CODES = new Set([4001, 4002, 4003, 4029])
 
+/**
+ * Liveness: a socket can die without closing (laptop sleep, network switch,
+ * a proxy dropping it) and still read OPEN, silent forever. After this long
+ * without a frame the connection pings; no reply within the timeout and the
+ * socket is dropped and the normal reconnect takes over.
+ */
+const HEARTBEAT_CHECK_MS = 15_000
+const IDLE_BEFORE_PING_MS = 25_000
+const PING_TIMEOUT_MS = 5_000
+/** Close code for a socket dropped by the liveness check (not terminal: reconnects). */
+const HEARTBEAT_CLOSE_CODE = 4000
+
 export interface ConnectionConfig {
   baseUrl: string
   tokenManager: TokenManager
@@ -118,6 +130,9 @@ export class Connection {
   private reconnectWakeUp: (() => void) | null = null
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private pendingWelcome: PendingRequest | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private lastFrameAt = 0
+  private liveness: Promise<boolean> | null = null
 
   constructor(config: ConnectionConfig) {
     this.config = config
@@ -143,9 +158,9 @@ export class Connection {
 
   /**
    * Verify the connection is alive; reconnect if it isn't. Cheap and safe to
-   * call on every focus/visibility/online event — no-op when the socket is
-   * healthy, fires a reconnect when it's dead, wakes the backoff loop when
-   * one is sleeping.
+   * call on every focus/visibility/online event — an open socket that has been
+   * quiet is pinged (and dropped + reconnected when it doesn't answer), a dead
+   * one fires a reconnect, a sleeping backoff loop is woken up.
    *
    * Wire from your platform's focus signal — the SDK has no DOM/RN runtime
    * dependency and can't subscribe to these events on its own:
@@ -169,8 +184,13 @@ export class Connection {
   async pingOrReconnect(): Promise<void> {
     if (this.closed) return
 
-    // Healthy state — nothing to do.
-    if (this.ws?.readyState === WebSocket.OPEN && this.welcome !== null) return
+    // Looks open: prove it unless a frame just arrived (an open socket can be
+    // dead without closing). A failed ping drops it into the reconnect below.
+    if (this.ws?.readyState === WebSocket.OPEN && this.welcome !== null) {
+      if (Date.now() - this.lastFrameAt < PING_TIMEOUT_MS) return
+      await this.checkAlive()
+      return
+    }
 
     // Reconnect loop is sleeping in backoff — wake it up so we don't wait
     // out a stale delay (e.g. the device emerged from a network drop while
@@ -275,6 +295,7 @@ export class Connection {
     this.reconnectAbort?.abort()
     this.reconnectAbort = null
     this.clearRefreshTimer()
+    this.stopHeartbeat()
     for (const [, p] of this.pending) {
       clearTimeout(p.timer)
       p.reject(new DisconnectedError("Connection closed by client"))
@@ -329,7 +350,12 @@ export class Connection {
       ws.addEventListener("close", onClose)
     })
 
-    ws.addEventListener("message", (ev) => this.handleMessage(ev.data))
+    // A dropped socket's late frames are ignored (its replacement owns the state).
+    ws.addEventListener("message", (ev) => {
+      if (this.ws !== ws) return
+      this.lastFrameAt = Date.now()
+      this.handleMessage(ev.data)
+    })
     ws.addEventListener("close", (ev) => this.handleClose(ws, ev.code, ev.reason))
     ws.addEventListener("error", () => this.handleSocketError())
 
@@ -337,6 +363,7 @@ export class Connection {
     this.welcome = welcome
     this.reconnectAttempt = 0
     this.scheduleTokenRefresh()
+    this.startHeartbeat(ws)
     this.emitter.emit("connected", { welcome })
 
     if (this.subscriptions.size > 0) {
@@ -501,17 +528,19 @@ export class Connection {
   }
 
   private handleClose(closedWs: WebSocket, code: number, reason: string): void {
-    // Ignore stale close events for sockets that have already been replaced.
-    // Can happen after an auth-timeout forces a close: by the time the close
-    // event lands in the event loop, the reconnect loop may have already
-    // opened a fresh socket and assigned it to `this.ws`. Without this
-    // guard, the stale close nulls out the new socket's reference.
-    if (this.ws !== null && this.ws !== closedWs) return
+    // Ignore stale close events for sockets that have already been replaced
+    // or dropped. Can happen after an auth-timeout forces a close, or after
+    // the liveness check gave up on a socket: by the time its close event
+    // lands, the reconnect loop may have opened a fresh socket (or be sleeping
+    // with none). Without this guard, the stale close would null out the new
+    // socket's reference or run the disconnect handling twice.
+    if (this.ws !== closedWs) return
 
     const wasConnected = this.welcome !== null
     this.welcome = null
     this.ws = null
     this.clearRefreshTimer()
+    this.stopHeartbeat()
 
     for (const [, p] of this.pending) {
       clearTimeout(p.timer)
@@ -639,6 +668,70 @@ export class Connection {
         })
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Liveness — ping a quiet socket, drop it when it doesn't answer
+  // -------------------------------------------------------------------------
+
+  private startHeartbeat(ws: WebSocket): void {
+    this.stopHeartbeat()
+    this.lastFrameAt = Date.now()
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws !== ws || this.welcome === null) return
+      if (Date.now() - this.lastFrameAt < IDLE_BEFORE_PING_MS) return
+      void this.checkAlive()
+    }, HEARTBEAT_CHECK_MS)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+  }
+
+  /**
+   * Ping the current socket. Any reply proves it alive, an error included (a
+   * server without `ping` answers "method not found"); no reply in time and
+   * the socket is dropped, which hands over to the reconnect loop.
+   */
+  private checkAlive(): Promise<boolean> {
+    if (this.liveness) return this.liveness
+    const ws = this.ws
+    if (!ws) return Promise.resolve(false)
+    this.liveness = (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), PING_TIMEOUT_MS)
+      })
+      const reply = this.send("ping", {}).then(
+        () => "reply" as const,
+        (err: unknown) =>
+          err instanceof TimeoutError || err instanceof DisconnectedError || err instanceof ConnectionError
+            ? ("dead" as const)
+            : ("reply" as const),
+      )
+      const outcome = await Promise.race([reply, timeout])
+      if (timer) clearTimeout(timer)
+      if (outcome === "reply") return true
+      this.dropSocket(ws)
+      return false
+    })().finally(() => {
+      this.liveness = null
+    })
+    return this.liveness
+  }
+
+  /** Give up on a socket that stopped answering: disconnect now, without waiting for its close handshake. */
+  private dropSocket(ws: WebSocket): void {
+    if (this.ws !== ws) return
+    try {
+      ws.close(HEARTBEAT_CLOSE_CODE, "heartbeat_timeout")
+    } catch {
+      // ignore
+    }
+    this.handleClose(ws, HEARTBEAT_CLOSE_CODE, "heartbeat_timeout")
   }
 
   // -------------------------------------------------------------------------

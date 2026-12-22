@@ -340,6 +340,11 @@ export const SoccerStats = z.object({
   firstHalfCorners: ScorePair.optional(),
   /** Corners in normal time (1H + 2H), for matches that went to extra time. */
   regulationCorners: ScorePair.optional(),
+  /**
+   * Booking points, as card points markets settle: yellow 1, red 2, a sent-off
+   * player 2 in total (a second yellow isn't added on top); 90 minutes only.
+   */
+  cardPoints: ScorePair.optional(),
   // Cards
   homeYellowCards: z.number().int().optional(),
   awayYellowCards: z.number().int().optional(),
@@ -867,6 +872,14 @@ export const Recommendation = z.object({
   match: Match.optional(),
   marketId: MarketId,
   betItemId: BetItemId.nullable().optional(),
+  /**
+   * What the pick bets on, language-independent: the market's sysname
+   * (`SOCCER_UNDER_OVER`) and the bet item's code (`O`/`U`, `Y`/`N`,
+   * `1`/`X`/`2`, `1X`/`12`/`X2`). With `point`, enough to track or settle it.
+   * `outcome` is display text only.
+   */
+  marketSysname: z.string().nullable().optional(),
+  outcomeCode: z.string().nullable().optional(),
   outcome: z.string(),
   odds: z.number().positive(),
   point: z.number().nullable().optional(),

@@ -48,6 +48,16 @@ export interface ListAllOptions<T> extends CallOptions {
 // Terminal close codes — see PROTOCOL.md §10.
 const TERMINAL_CLOSE_CODES = new Set([4001, 4002, 4003, 4029])
 
+/**
+ * Liveness: a socket can die without closing (a dropped NAT mapping, a proxy
+ * restart) and stay OPEN, silent forever. After this long without a frame
+ * the connection sends a WebSocket ping; no pong within the timeout and the
+ * socket is terminated, which runs the normal reconnect.
+ */
+const HEARTBEAT_CHECK_MS = 15_000
+const IDLE_BEFORE_PING_MS = 25_000
+const PING_TIMEOUT_MS = 5_000
+
 export interface ConnectionConfig {
   baseUrl: string
   apiKey: string
@@ -123,6 +133,9 @@ export class Connection {
   private closed = false
   private reconnectAttempt = 0
   private reconnectAbort: AbortController | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private pongTimer: ReturnType<typeof setTimeout> | null = null
+  private lastFrameAt = 0
 
   constructor(config: ConnectionConfig) {
     this.config = config
@@ -220,6 +233,7 @@ export class Connection {
     this.closed = true
     this.reconnectAbort?.abort()
     this.reconnectAbort = null
+    this.stopHeartbeat()
     for (const [, p] of this.pending) {
       clearTimeout(p.timer)
       p.reject(new DisconnectedError("Connection closed by client"))
@@ -271,7 +285,17 @@ export class Connection {
     })
 
     // Attach long-lived listeners now that we're open.
-    ws.on("message", (data) => this.handleMessage(data))
+    ws.on("message", (data) => {
+      this.lastFrameAt = Date.now()
+      this.handleMessage(data)
+    })
+    ws.on("pong", () => {
+      this.lastFrameAt = Date.now()
+      if (this.pongTimer) {
+        clearTimeout(this.pongTimer)
+        this.pongTimer = null
+      }
+    })
     ws.on("close", (code, reason) => this.handleClose(code, reason.toString()))
     ws.on("error", (err) => this.handleSocketError(err))
 
@@ -279,6 +303,7 @@ export class Connection {
     const welcome = await this.performAuth()
     this.welcome = welcome
     this.reconnectAttempt = 0
+    this.startHeartbeat(ws)
     this.emitter.emit("connected", { welcome })
 
     // If this was a reconnect, resubscribe everything.
@@ -448,6 +473,7 @@ export class Connection {
     const wasConnected = this.welcome !== null
     this.welcome = null
     this.ws = null
+    this.stopHeartbeat()
 
     // Reject every in-flight request — they didn't complete.
     for (const [, p] of this.pending) {
@@ -474,6 +500,39 @@ export class Connection {
     if (wasConnected || this.subscriptions.size > 0) {
       // Try to reconnect.
       this.scheduleReconnect()
+    }
+  }
+
+  /** Ping a quiet socket; terminate it (close fires now, then the reconnect) when no pong comes back. */
+  private startHeartbeat(ws: WebSocket): void {
+    this.stopHeartbeat()
+    this.lastFrameAt = Date.now()
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws !== ws || this.pongTimer) return
+      if (Date.now() - this.lastFrameAt < IDLE_BEFORE_PING_MS) return
+      try {
+        ws.ping()
+      } catch {
+        ws.terminate()
+        return
+      }
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null
+        if (this.ws === ws) ws.terminate()
+      }, PING_TIMEOUT_MS)
+    }, HEARTBEAT_CHECK_MS)
+    // A heartbeat alone must not keep a Node process alive.
+    this.heartbeatTimer.unref?.()
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = null
     }
   }
 
