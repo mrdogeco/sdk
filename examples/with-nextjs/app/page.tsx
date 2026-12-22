@@ -172,7 +172,7 @@ export default function Page() {
                     {detailLoading && <span>Loading detail…</span>}
                     {detail && (
                       <>
-                        <div>{detail.markets.length} markets available</div>
+                        <div>{detail.timeline?.length ?? 0} timeline events</div>
                         {detail.stats && (
                           <div>
                             Score: {detail.stats.homeScore} –{" "}

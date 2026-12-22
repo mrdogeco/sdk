@@ -5,7 +5,9 @@
  *   • Connect (lazy — opens on first await)
  *   • Discovery: regions/competitions with per-day event counts
  *   • List today's matches with a field selector (only what you render)
- *   • Fetch one match's full detail (markets, odds, stats with unified clock)
+ *   • Fetch one match's full detail (stats with unified clock, timeline)
+ *   • Typed markets: `odds.list` + `marketsByName` (Business tier)
+ *   • AI recommendations tracked live with `selections.subscribe` (Business tier)
  *   • Subscribe to live updates filtered to a single sport
  *
  * Setup:
@@ -16,10 +18,15 @@
  */
 
 import {
+  ForbiddenError,
   MrDoge,
   RateLimitError,
   UnauthorizedError,
+  marketsByName,
+  progressAt,
+  type Evaluation,
   type MatchSelect,
+  type Selection,
 } from "@mrdoge/node"
 
 const apiKey = process.env.MRDOGE_API_KEY
@@ -107,8 +114,61 @@ async function main() {
   if (page.data[0]) {
     console.log(`→ matches.get (${page.data[0].id})`)
     const detail = await mrdoge.matches.get({ id: page.data[0].id })
-    console.log(`   ${detail.markets.length} markets · ${detail.stats ? "with stats" : "no stats"}`)
+    console.log(`   ${detail.stats ? "with stats" : "no stats"} · ${detail.timeline?.length ?? 0} timeline events`)
   }
+
+  // ─── Typed markets (Business tier) ─────────────────────────────────────
+  // `odds.list` returns every market on a match. Catalog markets carry a
+  // friendly `name`, and each line a decoded `side` + `point`. `marketsByName`
+  // indexes them, fully typed: `markets.btts.lines[i].side` is "yes" | "no".
+  const oddsMatch = page.data.find((m) => m.status !== "completed")
+  if (oddsMatch) {
+    await businessOnly("odds.list", async () => {
+      console.log(`→ odds.list (${oddsMatch.homeTeam.name} vs ${oddsMatch.awayTeam.name})`)
+      const markets = marketsByName(await mrdoge.odds.list({ matchId: oddsMatch.id }))
+      console.log(`   catalog markets: ${Object.keys(markets).join(", ") || "none listed yet"}`)
+      for (const line of markets.totalGoals?.lines.slice(0, 4) ?? []) {
+        console.log(`     totalGoals  ${line.side} ${line.point} @ ${line.price}`)
+      }
+      for (const line of markets.btts?.lines ?? []) {
+        console.log(`     btts        ${line.side} @ ${line.price}`)
+      }
+    })
+  }
+
+  // ─── AI recommendations, tracked live (Business tier) ──────────────────
+  // Every recommendation carries a `selection` (what it bets on). Hand any
+  // selections to `selections.subscribe`: one evaluation per selection now,
+  // then a `selection.upd` push whenever one changes, up to won / lost.
+  // Results and double chance fill with the clock between pushes: render
+  // `progressAt(evaluation)` rather than `evaluation.progress`.
+  const tracking = await businessOnly("selections.subscribe", async () => {
+    const liveIds = new Set(
+      (await mrdoge.matches.getLive({ sports: ["soccer"], select: { id: true } })).map((m) => m.id),
+    )
+    // Live matches first, so pushes show up during the demo below.
+    const recs = (await mrdoge.ai.recommendations.list({ limit: 100 })).data
+      .filter((r) => r.selection)
+      .sort((a, b) => Number(liveIds.has(b.matchId)) - Number(liveIds.has(a.matchId)))
+      .slice(0, 5)
+    const selections = recs.map((r) => r.selection!) as Selection[]
+    if (selections.length === 0) {
+      console.log("→ selections.subscribe: no recommendations to track right now")
+      return null
+    }
+    console.log(`→ selections.subscribe (${selections.length} recommendations)`)
+    const sub = await mrdoge.selections.subscribe({ selections })
+    const describe = (s: Selection) => `${s.market} ${s.side}${s.point != null ? ` ${s.point}` : ""}`
+    const show = (e: Evaluation | null) =>
+      e == null
+        ? "not started"
+        : `${e.state ?? "open"} · ${e.trend} · ${Math.round(progressAt(e) * 100)}%${e.count ? ` · ${e.count.current}/${e.count.line}` : ""}`
+    sub.snapshot.forEach((e, i) => console.log(`     ${describe(selections[i]!)}  ${show(e)}`))
+    sub.on("selection.upd", ({ index, evaluation }) => {
+      console.log(`     [selection] ${describe(selections[index]!)}  ${show(evaluation)}`)
+    })
+    return sub
+  })
 
   // ─── Auto-paginate: walk every page in one call ────────────────────────
   // `listAll` drives the cursor for you and returns the combined array.
@@ -185,8 +245,20 @@ async function main() {
 
   // Cancel subscriptions you don't need, then close the client on exit.
   await live.cancel()
+  await tracking?.cancel()
   await mrdoge.close()
   console.log("done")
+}
+
+/** Business-tier sections: lower tiers get a ForbiddenError, so they're skipped with a note. */
+async function businessOnly<T>(method: string, run: () => Promise<T>): Promise<T | null> {
+  try {
+    return await run()
+  } catch (err) {
+    if (!(err instanceof ForbiddenError)) throw err
+    console.log(`→ ${method}: skipped (Business tier)`)
+    return null
+  }
 }
 
 // Errors are typed classes. Discriminate by `instanceof` or by `.code`.
