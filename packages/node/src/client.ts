@@ -6,6 +6,7 @@ import { Competitions } from "./resources/competitions"
 import { Teams } from "./resources/teams"
 import { Matches } from "./resources/matches"
 import { Odds } from "./resources/odds"
+import { Selections } from "./resources/selections"
 import { Ai } from "./resources/ai"
 import { Tokens } from "./resources/tokens"
 
@@ -66,6 +67,8 @@ export class MrDoge {
   readonly teams: Teams
   readonly matches: Matches
   readonly odds: Odds
+  /** Live bet tracking (won/lost/progress per selection). Business tier. */
+  readonly selections: Selections
   readonly ai: Ai
   readonly tokens: Tokens
 
@@ -112,6 +115,7 @@ export class MrDoge {
     this.teams = new Teams(this.connection, defaults)
     this.matches = new Matches(this.connection, defaults, this.http)
     this.odds = new Odds(this.connection, defaults)
+    this.selections = new Selections(this.connection, defaults)
     this.ai = new Ai(this.connection, defaults)
     this.tokens = new Tokens(this.connection)
   }

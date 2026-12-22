@@ -85,7 +85,35 @@ export type {
   PickConfidence,
   PickResult,
   Recommendation,
+  // Typed soccer markets + live bet tracking
+  SoccerMarketKey,
+  MarketSide,
+  SideOf,
+  MarketKind,
+  MarketScope,
+  MarketMetric,
+  TypedMarket,
+  TypedLine,
+  MarketsByName,
+  DecodedLine,
+  Selection,
+  Evaluation,
+  EvaluationInput,
   WelcomeParams,
   SubscriptionClosedReason,
   ErrorCode,
+} from "@mrdoge/protocol"
+
+// Market semantics (pure, no network): the catalog, line decoding, typed
+// markets, selections and the same evaluator the server pushes from.
+export {
+  SOCCER_MARKETS,
+  SOCCER_MARKET_KEYS,
+  marketKeyOf,
+  isSideOf,
+  decodeLine,
+  selectionOf,
+  marketsByName,
+  evaluate,
+  progressAt,
 } from "@mrdoge/protocol"

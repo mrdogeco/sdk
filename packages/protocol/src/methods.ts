@@ -1,5 +1,7 @@
 import { z } from "zod"
 import * as R from "./resources"
+import { Selection } from "./markets/selection"
+import { Evaluation } from "./markets/evaluate"
 
 // ---------------------------------------------------------------------------
 // Shared param fragments
@@ -338,6 +340,29 @@ export const methods = {
       snapshot: z.array(R.Market),
     }),
     pushEvents: ["odds.upd"] as const,
+  },
+
+  // -------------------------------------------------------------------------
+  // Live bet tracking
+  // -------------------------------------------------------------------------
+
+  /**
+   * Live won/lost for selections (yours, your users' bets, recommendations'
+   * `selection`). The snapshot is one `Evaluation` per selection, in order
+   * (null while there's nothing to say yet: not kicked off, no stats);
+   * `selection.upd` pushes `{ index, evaluation }` whenever one changes, up
+   * to and including its final state. Business tier.
+   */
+  "selections.subscribe": {
+    params: z.object({
+      selections: z.array(Selection).min(1).max(50),
+      ...LocaleOnly,
+    }),
+    result: z.object({
+      sub: z.string(),
+      snapshot: z.array(Evaluation.nullable()),
+    }),
+    pushEvents: ["selection.upd"] as const,
   },
 
   // -------------------------------------------------------------------------

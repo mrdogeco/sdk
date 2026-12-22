@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { Match, MatchStats, Market, MatchStatus, MatchId } from "./resources"
+import { Evaluation } from "./markets/evaluate"
 
 // ---------------------------------------------------------------------------
 // `welcome` notification — sent once after successful `auth`
@@ -28,6 +29,7 @@ export const SubscriptionEventName = z.enum([
   "stats.upd",     // matches.subscribe: latest stats
   "odds.upd",      // odds.subscribe: latest markets for the match
   "status.upd",    // matches.subscribe: status transition
+  "selection.upd", // selections.subscribe: one selection's evaluation changed
 ])
 export type SubscriptionEventName = z.infer<typeof SubscriptionEventName>
 
@@ -61,6 +63,18 @@ const SubOddsUpd = z.object({
   data: z.array(Market),
 })
 
+/**
+ * `selection.upd` is emitted by `selections.subscribe` when one selection's
+ * evaluation changes (state, trend, count or its count-based progress).
+ * `index` is the selection's position in the subscribe call. Time-filled
+ * progress moves between pushes: advance it with `progressAt`.
+ */
+const SubSelectionUpd = z.object({
+  sub: z.string(),
+  event: z.literal("selection.upd"),
+  data: z.object({ index: z.number().int().min(0), evaluation: Evaluation.nullable() }),
+})
+
 const SubStatusUpd = z.object({
   sub: z.string(),
   event: z.literal("status.upd"),
@@ -79,6 +93,7 @@ export const SubscriptionEventParams = z.discriminatedUnion("event", [
   SubStatsUpd,
   SubOddsUpd,
   SubStatusUpd,
+  SubSelectionUpd,
 ])
 export type SubscriptionEventParams = z.infer<typeof SubscriptionEventParams>
 

@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { SOCCER_MARKET_KEYS, type SoccerMarketKey } from "./markets/catalog"
+import { Selection } from "./markets/selection"
 
 // ---------------------------------------------------------------------------
 // Identifiers
@@ -662,6 +664,15 @@ export const Line = z.object({
   isAvailable: z.boolean(),
   /** ISO timestamp of the last odds update. Prelive: per-item DB write time. Live: feed ingestion time. */
   updatedAt: z.string().optional(),
+  /**
+   * What the line bets on, for catalog markets (`Market.name` set):
+   * `"home"`/`"draw"`/`"away"`, `"homeOrDraw"`/`"homeOrAway"`/`"drawOrAway"`,
+   * `"over"`/`"under"`, `"yes"`/`"no"`. Null elsewhere. Use
+   * `marketsByName` for per-market types.
+   */
+  side: z.string().nullable().optional(),
+  /** The total's line (2.5) for over/under lines; null otherwise. */
+  point: z.number().nullable().optional(),
 })
 export type Line = z.infer<typeof Line>
 
@@ -681,6 +692,12 @@ export const Market = z.object({
    * spaces, title case) if no translation exists for this sysname yet.
    */
   displayName: z.string(),
+  /**
+   * The market's catalog key (`"totalGoals"`, `"btts"`, `"matchResult"`...)
+   * when it's one with a known meaning; null otherwise. See `SOCCER_MARKETS`
+   * and `marketsByName`.
+   */
+  name: z.enum(SOCCER_MARKET_KEYS as [SoccerMarketKey, ...SoccerMarketKey[]]).nullable().optional(),
   lines: z.array(Line),
   /** @deprecated Use `lines` instead. */
   betItems: z.array(Line).optional(),
@@ -880,6 +897,11 @@ export const Recommendation = z.object({
    */
   marketSysname: z.string().nullable().optional(),
   outcomeCode: z.string().nullable().optional(),
+  /**
+   * The same, as a `Selection` (catalog markets only; null otherwise): pass
+   * it to `selections.subscribe` for live won/lost, or to `evaluate`.
+   */
+  selection: Selection.nullable().optional(),
   outcome: z.string(),
   odds: z.number().positive(),
   point: z.number().nullable().optional(),
