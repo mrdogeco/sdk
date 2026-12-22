@@ -1,6 +1,6 @@
 {
   "name": "@mrdoge/react",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "React hooks for @mrdoge/client — live matches, odds, and one-shot lookups, backed by a shared cache so components watching the same data never duplicate a subscription.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/mrdogeco/sdk/tree/main/packages/react",

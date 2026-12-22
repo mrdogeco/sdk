@@ -25,4 +25,14 @@ export { useMatches, type UseMatchesOptions } from "./hooks/use-matches"
 export { useRegions, type UseRegionsOptions } from "./hooks/use-regions"
 export { useLiveMatches, type UseLiveMatchesOptions } from "./hooks/use-live-matches"
 export { useOddsMovement, type OddsMovement } from "./hooks/use-odds-movement"
+export { useSelection, useProgress } from "./hooks/use-selection"
+// Market semantics re-exported for components that track bets.
+export {
+  marketsByName,
+  selectionOf,
+  progressAt,
+  type Selection,
+  type Evaluation,
+  type SoccerMarketKey,
+} from "@mrdoge/protocol"
 export { getMrDogeClient, configureMrDoge } from "./client"
