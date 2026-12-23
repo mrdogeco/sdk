@@ -25,14 +25,22 @@ export type MarketsByName = { [K in SoccerMarketKey]?: TypedMarket<K> }
  * markets.btts?.lines // side: "yes" | "no"
  * ```
  *
- * Markets outside the catalog (`name: null`) are left out; lines that
- * couldn't be decoded are dropped from their market.
+ * Bookmakers list each line of a total as its own market (Over/Under 1.5,
+ * 2.5...): those are merged into one, every line in point order. Markets
+ * outside the catalog (`name: null`) are left out; lines that couldn't be
+ * decoded are dropped.
  */
 export function marketsByName(markets: readonly Market[]): MarketsByName {
-  const out: Record<string, unknown> = {}
+  const out: Record<string, Market> = {}
   for (const market of markets) {
-    if (!market.name || out[market.name]) continue
-    out[market.name] = { ...market, lines: market.lines.filter((line) => line.side != null) }
+    if (!market.name) continue
+    const lines = market.lines.filter((line) => line.side != null)
+    const first = out[market.name]
+    out[market.name] = first ? { ...first, lines: [...first.lines, ...lines] } : { ...market, lines }
   }
-  return out as MarketsByName
+  for (const market of Object.values(out)) {
+    // Stable: lines without a point (results, BTTS) keep their order.
+    market.lines.sort((a, b) => (a.point == null || b.point == null ? 0 : a.point - b.point))
+  }
+  return out as unknown as MarketsByName
 }
